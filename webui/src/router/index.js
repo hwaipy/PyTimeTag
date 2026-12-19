@@ -1,4 +1,4 @@
-import { route } from "quasar/wrappers";
+import { defineRouter } from "#q-app";
 import { createMemoryHistory, createRouter, createWebHistory } from "vue-router";
 import { ref } from "vue";
 import routes from "./routes";
@@ -68,23 +68,22 @@ function finishProgress() {
   }, 200);
 }
 
-export default route(function () {
-  const createHistory = process.env.SERVER ? createMemoryHistory : createWebHistory;
+export default defineRouter(function () {
+  const createHistory = import.meta.env.SERVER ? createMemoryHistory : createWebHistory;
   const Router = createRouter({
     scrollBehavior: () => ({ left: 0, top: 0 }),
     routes,
-    history: createHistory(process.env.VUE_ROUTER_BASE),
+    history: createHistory(import.meta.env.VUE_ROUTER_BASE),
   });
 
   let isNavigating = false;
 
   // 路由导航守卫 - 控制进度条
-  Router.beforeEach((to, from, next) => {
+  Router.beforeEach(() => {
     if (!isNavigating) {
       isNavigating = true;
       startProgress();
     }
-    next();
   });
 
   Router.afterEach(() => {

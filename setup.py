@@ -2,7 +2,7 @@ import setuptools
 
 with open("README.md", "r") as fh:
     long_description = fh.read()
-version = '4.0.0'
+version = '4.0.1'
 
 setuptools.setup(
     name='pytimetag',

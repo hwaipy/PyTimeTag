@@ -1,10 +1,7 @@
-/* eslint-env node */
+import { defineConfig } from "#q-app";
 
-const { configure } = require("quasar/wrappers");
-
-module.exports = configure(function () {
+export default defineConfig(function () {
   return {
-    supportTS: false,
     css: ["app.css"],
     extras: ["roboto-font", "material-icons"],
     build: {
@@ -13,9 +10,7 @@ module.exports = configure(function () {
       },
       vueRouterMode: "history",
       distDir: "../pytimetag/gui/webui_dist",
-      env: {
-        API_BASE: "/api/v1"
-      }
+      allowOutsideProjectDistDir: true,
     },
     devServer: {
       port: 5173,

@@ -77,10 +77,10 @@ make -C docs html-zh
 python -m pip install -U pytimetag
 ```
 
-固定安装 4.0.0 正式版：
+固定安装 4.0.1 正式版：
 
 ```bash
-python -m pip install "pytimetag==4.0.0"
+python -m pip install "pytimetag==4.0.1"
 ```
 
 4.0 默认写入 DataBlock V2。升级前请先更新读取端，或在写入时指定 `protocol="v1"` 兼容旧版。
@@ -154,11 +154,11 @@ celery -A pytimetag.gui.worker:celery_app worker --loglevel=INFO
 python -m pip install websockets wsproto
 ```
 
-前端源码在 `webui/`（Quasar）：
+前端源码在 `webui/`（Quasar）。推荐使用 Node.js 24 构建，另支持 Node.js 22.22+（22.x）和 26.x。安装 Python 包后使用内置界面不需要 Node.js。
 
 ```bash
 cd webui
-npm install
+npm ci
 npm run dev
 npm run build
 ```

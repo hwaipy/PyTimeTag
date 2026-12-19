@@ -17,10 +17,10 @@ jobs:
 
     steps:
       - name: Check out tagged source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -30,9 +30,9 @@ jobs:
             setup.py
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: webui/package-lock.json
 
@@ -121,7 +121,7 @@ jobs:
           /tmp/pytimetag-release-test/bin/pytimetag --help >/dev/null
 
       - name: Preserve release distributions
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pytimetag-${{ github.ref_name }}
           path: dist/*
