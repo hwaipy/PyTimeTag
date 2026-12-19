@@ -1,7 +1,7 @@
 DataBlock storage format
 ========================
 
-This page describes the **binary blob** produced by ``DataBlock.serialize()`` (the ``*.datablock`` files written with ``--save`` in the CLI). The protocol id is ``DataBlock_V1``.
+This page describes the **binary blob** produced by ``DataBlock.serialize()`` (the ``*.datablock`` files written with ``--save`` in the CLI). The writer defaults to ``DataBlock_V2``. Readers automatically handle V1 and V2.
 
 Outer container: MessagePack
 ----------------------------
@@ -15,7 +15,9 @@ Serialization uses **msgpack** (``packb(..., use_bin_type=True)``). The top-leve
    * - Key
      - Meaning
    * - ``Format``
-     - Literal ``DataBlock_V1`` (``pytimetag.datablock.DataBlock.PROTOCOL_V1``).
+     - ``DataBlock_V1`` or ``DataBlock_V2``.
+   * - ``Codec``
+     - Required only for V2. Either ``rice`` or ``arithmetic``.
    * - ``CreationTime``
      - Block creation time in **milliseconds** (numeric; same convention as the code).
    * - ``Resolution``
@@ -28,6 +30,16 @@ Serialization uses **msgpack** (``packb(..., use_bin_type=True)``). The top-leve
      - Per-channel compressed payloads (see below).
    * - ``ContentSerializedSizeSugggestion``
      - Per-channel segment length hints (historic typo preserved); aligns with ``Content`` segments.
+
+V2 section format
+-----------------
+
+``block.serialize()`` writes V2 Golomb-Rice. Select adaptive arithmetic coding with ``block.serialize(codec="arithmetic")``. Use ``block.serialize(protocol="v1")`` for old readers. ``DataBlock.deserialize(data)`` dispatches per block, including mixed streams and lazy reads.
+
+Both versions parallelize independent sections of up to 100000 events. Empty channels use ``[]``. Released blocks have nil Content. V2 prefixes each section with a big-endian uint32 count and a flag byte. Flag 0 stores all signed int64 timestamps in big-endian order for singletons, gaps outside uint32, or no size gain. Flag 1 stores the first signed int64 timestamp in big-endian order, then the coded gaps. Each section resets the model.
+
+* ``rice`` starts with a one-byte parameter k (0 through 32). For gap x, emit x shifted right k places worth of zero bits, a one, then the low k bits of x. Pack MSB first and pad the last byte with trailing zeros.
+* ``arithmetic`` uses a 32-bit range coder on the three high bytes of each gap in order, followed by all low bytes verbatim. The first two byte positions use separate models. The third uses the second byte as context. Initialize all 256 frequencies per model to one. Increment after coding each symbol. Halve all counts rounding up at a total of 65536. See ``pytimetag/datablockv2.py`` for carry, normalization and flushing.
 
 Per-channel encoding (protocol V1)
 ----------------------------------
@@ -59,7 +71,7 @@ Implementation notes and edge conditions
 
 - Nibble packing order is high 4 bits then low 4 bits per byte.
 - If Body has an odd number of nibbles, the final low nibble is zero padding; decoder naturally ignores it.
-- Encoder range guard is ``|delta| <= 1e16`` (per source). If exceeded, that segment returns an empty byte buffer (error-path behavior).
+- Encoder range guard is ``|delta| <= 1e16`` (per source). Serialization raises ValueError for larger gaps.
 - Deserialization reads Header first, then token-by-token restores the original ``int64`` sequence.
 
 Relation to ``ContentSerializedSizeSugggestion``

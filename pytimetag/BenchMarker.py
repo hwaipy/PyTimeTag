@@ -24,7 +24,7 @@ from rich.progress import (
 
 if __name__ == '__main__':
   UNIT_SIZE = 20
-  numba.set_num_threads(1)
+  serdes_options = {}
 
   # Packer grid: must stay in sync with benchMarkingDataBlockStreamPacker()
   PACKER_DURATION_LIST = (5,)
@@ -113,6 +113,9 @@ if __name__ == '__main__':
     raise KeyError(key)
 
   def benchMarkingSerDeser(advance=None):
+    print("Protocol: {}, codec: {}, threads: {}".format(
+        serdes_options['protocol'], serdes_options['codec'] or ('rice' if serdes_options['protocol'] == 'v2' else 'V1'),
+        numba.get_num_threads()))
     configs = [
         ("Period List", (10000, 100000, 1000000, 4000000, 10000000), lambda r: {0: ("Period", r)}, 1e-12),
         ("Period List, 16 ps", (10000, 100000, 1000000, 4000000, 10000000), lambda r: {0: ("Period", r)}, 16e-12),
@@ -133,9 +136,12 @@ if __name__ == '__main__':
   def doBenchMarkingSerDeser(dataConfig, resolution=1e-12):
     generatedDB = DataBlock.generate({"CreationTime": 100, "DataTimeBegin": 10, "DataTimeEnd": 1000000000010}, dataConfig)
     testDataBlock = generatedDB if resolution == 1e-12 else generatedDB.convertResolution(resolution)
-    data = testDataBlock.serialize()
+    data = testDataBlock.serialize(**serdes_options)
     recovered = DataBlock.deserialize(data)
-    consumingSerialization = doBenchMarkingOpertion(lambda: testDataBlock.serialize())
+    if recovered.sizes != testDataBlock.sizes or not all(
+        np.array_equal(a, b) for a, b in zip(testDataBlock.content, recovered.content)):
+      raise ValueError("DataBlock benchmark round-trip mismatch")
+    consumingSerialization = doBenchMarkingOpertion(lambda: testDataBlock.serialize(**serdes_options))
     infoRate = len(data) / sum([len(ch) for ch in testDataBlock.content])
     consumingDeserialization = doBenchMarkingOpertion(lambda: DataBlock.deserialize(data))
     return (infoRate, consumingSerialization, consumingDeserialization)
@@ -723,7 +729,19 @@ if __name__ == '__main__':
         'higher reduces peak RAM. Overrides PYTIMETAG_BENCH_PACKER_CHUNK_SUBDIV.'
       ),
     )
+    parser.add_argument('--threads', type=int, default=1, help='Numba worker count (default 1)')
+    parser.add_argument('--serdes-protocol', choices=['v1', 'v2'], default='v2')
+    parser.add_argument('--serdes-codec', choices=['rice', 'arithmetic'])
+    parser.add_argument('--seed', type=int, help='Seed for reproducible random input')
     args = parser.parse_args()
+    if args.serdes_protocol == 'v1' and args.serdes_codec:
+      parser.error('V1 uses its own fixed encoding')
+    if not 1 <= args.threads <= numba.config.NUMBA_NUM_THREADS:
+      parser.error('invalid Numba thread count')
+    numba.set_num_threads(args.threads)
+    if args.seed is not None:
+      np.random.seed(args.seed)
+    serdes_options.update(protocol=args.serdes_protocol, codec=args.serdes_codec)
 
     if args.list:
       _print_benchmark_list()
