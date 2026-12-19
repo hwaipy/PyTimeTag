@@ -77,17 +77,13 @@ make -C docs html-zh
 python -m pip install -U pytimetag
 ```
 
-4.0 测试版不会被普通安装命令自动选中。显式安装当前 beta：
+固定安装 4.0.0 正式版：
 
 ```bash
-python -m pip install "pytimetag==4.0.0b1"
+python -m pip install "pytimetag==4.0.0"
 ```
 
-若希望在 4.x 的后续预发布版本之间升级：
-
-```bash
-python -m pip install -U "pytimetag>=4.0.0b1,<5"
-```
+4.0 默认写入 DataBlock V2。升级前请先更新读取端，或在写入时指定 `protocol="v1"` 兼容旧版。
 
 Swabian 硬件（可选）：
 

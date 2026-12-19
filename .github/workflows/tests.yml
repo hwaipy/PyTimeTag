@@ -9,7 +9,8 @@ on:
 
 jobs:
   test-on-ubuntu:
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 has no setup-python build for the supported Python 3.9.
+    runs-on: ubuntu-22.04
     strategy:
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]

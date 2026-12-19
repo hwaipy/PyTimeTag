@@ -2,7 +2,7 @@ import setuptools
 
 with open("README.md", "r") as fh:
     long_description = fh.read()
-version = '4.0.0b1'
+version = '4.0.0'
 
 setuptools.setup(
     name='pytimetag',
@@ -45,7 +45,7 @@ setuptools.setup(
         ],
     },
     classifiers=[
-        'Development Status :: 4 - Beta',
+        'Development Status :: 5 - Production/Stable',
         'Intended Audience :: Developers',
         'Intended Audience :: End Users/Desktop',
         'Programming Language :: Python :: 3',
