@@ -1,7 +1,7 @@
 DataBlock 存储格式
 ==================
 
-本文描述 ``DataBlock.serialize()`` 产生的单块二进制布局（CLI 中 ``--save`` 写入的 ``*.datablock`` 即该字节串）。协议标识为 ``DataBlock_V1``。
+本文描述 ``DataBlock.serialize()`` 产生的单块二进制布局（CLI 中 ``--save`` 写入的 ``*.datablock`` 即该字节串）。默认写入 ``DataBlock_V2``，自动读取 V1 和 V2。
 
 外层容器：MessagePack
 ----------------------
@@ -15,7 +15,9 @@ DataBlock 存储格式
    * - 键
      - 含义
    * - ``Format``
-     - 固定字符串 ``DataBlock_V1``（见 ``pytimetag.datablock.DataBlock.PROTOCOL_V1``）。
+     - ``DataBlock_V1`` 或 ``DataBlock_V2``。
+   * - ``Codec``
+     - 仅 V2 必填，取 ``rice`` 或 ``arithmetic``。
    * - ``CreationTime``
      - 块创建时间（毫秒，浮点/数值，与源码一致）。
    * - ``Resolution``
@@ -28,6 +30,16 @@ DataBlock 存储格式
      - 各通道压缩后的载荷，见下文「通道编码」。
    * - ``ContentSerializedSizeSugggestion``
      - 每通道各分段长度提示（历史字段名拼写保留）；与 ``Content`` 分段一一对应。
+
+Protocol V2 分段格式
+--------------------
+
+``block.serialize()`` 默认使用 V2 Golomb-Rice。``block.serialize(codec="arithmetic")`` 选择自适应算术编码。需要旧版读取时用 ``block.serialize(protocol="v1")``。读取端调用 ``DataBlock.deserialize(data)``，无需指定版本或算法。混合流的每个块独立选择解码器，延迟解码保留此选择。
+
+V2 和 V1 均按段并行，每段最多 100000 个事件。空通道为 ``[]``，已释放的块为 ``Content = nil``。每个 V2 段以大端 uint32 事件数和一个标志字节开始。标志 0 后跟全部大端 int64 时间戳。单事件、时间差为负或超过 uint32、编码后无体积收益的段采用此方式。标志 1 后跟大端有符号 int64 首值和时间差流。所有概率模型在段首重置。
+
+* ``rice`` 先写一字节参数 k（0 到 32）。每个差值 x 写入 x 右移 k 位个零、一位 1、x 的低 k 位。高位先写，尾字节右侧补零。
+* ``arithmetic`` 将差值拆成四个字节，先对高三个字节按事件顺序进行 32 位范围编码，再附上所有低字节。前两个字节各有一个模型，第三字节以第二字节为上下文。每个模型有 256 个符号，频数从 1 开始。每处理一个符号后将其频数加一，总频数到 65536 时全部减半向上取整。进位、归一化和末尾刷新规则见 ``pytimetag/datablockv2.py``。
 
 Protocol V1 规范
 ----------------
@@ -85,7 +97,7 @@ delta token 定义
 错误处理与边界条件
 ~~~~~~~~~~~~~~~~~~
 
-- 当前实现对 ``delta`` 做幅度保护：``|delta| <= 1e16``。超出时该段编码返回空字节串（实现定义行为）。
+- 当前实现对 ``delta`` 做幅度保护：``|delta| <= 1e16``。超出时序列化抛出 ValueError。
 - 兼容实现 SHOULD 在编码前验证输入升序性；若非升序，MAY 拒绝编码或按实现策略报错。
 
 与 ContentSerializedSizeSugggestion 的关系
@@ -102,7 +114,7 @@ delta token 定义
 
 .. code-block:: bash
 
-   PYTHONPATH=. python pytimetag/BenchMarker.py serdes --no-progress
+   PYTHONPATH=. python pytimetag/BenchMarker.py serdes --serdes-protocol v1 --no-progress
 
 其中 Data Rate 列即“序列化总字节 / 总事件数”（bytes/event）。
 

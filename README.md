@@ -13,6 +13,33 @@
 
 ---
 
+## DataBlock 编解码
+
+默认写入 V2 Golomb-Rice。读取端根据文件头自动选择解码器，也能读取旧版 V1 文件。旧版 PyTimeTag 无法读取 V2。与尚未升级的读取端交换文件时，请显式写 V1。
+
+```python
+from pytimetag import DataBlock
+
+block = DataBlock.create([[100, 102, 117], []], 0, 0, 120)
+fast = block.serialize()                               # V2 Golomb-Rice
+compact = block.serialize(codec="arithmetic")          # V2 自适应算术编码
+legacy = block.serialize(protocol="v1")                # V1 原格式
+restored = DataBlock.deserialize(compact)              # 自动识别
+mixed = DataBlock.deserialize(legacy + fast + compact, allowMultiDataBlock=True)
+```
+
+版本参数 `protocol` 接受 `"v1"`、`"v2"` 或 `DataBlock.PROTOCOL_V1`、`DataBlock.PROTOCOL_V2`。V2 的 `codec` 可选 `"rice"`、`"arithmetic"` 或相应的 `DataBlock.CODEC_RICE`、`DataBlock.CODEC_ARITHMETIC`。V1 不接受额外的算法参数。
+
+命令行保存时可用 `--save --protocol v1` 或 `--save --codec arithmetic`。仅指定 `--save` 时使用 V2 Rice。
+
+项目的序列化基准支持指定线程数和随机种子。可以将 `--threads 8` 改为 `--threads 1` 运行单线程对照。
+
+```bash
+PYTHONPATH=. python pytimetag/BenchMarker.py serdes --threads 8 --seed 42 --serdes-protocol v1
+PYTHONPATH=. python pytimetag/BenchMarker.py serdes --threads 8 --seed 42 --serdes-codec rice
+PYTHONPATH=. python pytimetag/BenchMarker.py serdes --threads 8 --seed 42 --serdes-codec arithmetic
+```
+
 ## 文档结构（Sphinx）
 
 完整文档在仓库 `docs/source/`，中英双语。建议阅读顺序：

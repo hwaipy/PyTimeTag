@@ -271,6 +271,8 @@ def main() -> None:
         default="./store_test/pytimetag.duckdb",
         help="DuckDB file path for post-process analyser results (default: %(default)s)",
     )
+    parser.add_argument("--protocol", choices=("v1", "v2"), default="v2", help="DataBlock storage protocol (default v2)")
+    parser.add_argument("--codec", choices=("rice", "arithmetic"), help="V2 compression algorithm (default rice)")
     parser.add_argument("--save", action="store_true", help="Enable saving serialized DataBlocks to output-dir")
     parser.add_argument("--split-s", type=float, default=1.0, help="DataBlock split window in seconds (default: 1.0)")
     parser.add_argument(
@@ -336,6 +338,8 @@ def main() -> None:
         )
         raise SystemExit(0)
     args = parser.parse_args()
+    if args.protocol == "v1" and args.codec is not None:
+        parser.error("--codec requires --protocol v2")
 
     source_defaults = get_cli_source_defaults(args.source)
     if args.channel_count is None:
@@ -402,7 +406,7 @@ def main() -> None:
 
     def _serialize_block(block: DataBlock) -> Tuple[bytes, float]:
         start = time.perf_counter()
-        payload = block.serialize()
+        payload = block.serialize(protocol=args.protocol, codec=args.codec)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return payload, elapsed_ms
 

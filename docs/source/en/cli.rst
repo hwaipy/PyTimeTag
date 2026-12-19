@@ -39,6 +39,10 @@ DataBlock files and splitting
      - Description
    * - ``--save``
      - Serialize each ``DataBlock`` to disk.
+   * - ``--protocol``
+     - Choose ``v1`` for legacy readers or ``v2`` (default).
+   * - ``--codec``
+     - V2 only. Choose ``rice`` (default) or ``arithmetic``.
    * - ``--output-dir`` / ``--datablock-dir``
      - Root directory for files, default ``./store_test``. Files are ``root/YYYY-MM-DD/HH/timestamp.datablock``.
    * - ``--split-s``

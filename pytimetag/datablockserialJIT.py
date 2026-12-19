@@ -4,42 +4,27 @@ import numpy as np
 
 @numba.njit(parallel=True, cache=True)
 def serializeJIT(contents, fineness):
-  serializedContent = [[np.zeros(0, dtype='int8')] for ch in range(len(contents))]
-  sizeSuggestion = [[0] for ch in range(len(contents))]
-  for channel in numba.prange(len(contents)):
-    content = contents[channel]
-    if len(content) != 0:
-      sectionNum = int(np.ceil(len(content) / fineness))
-      channelSC = [np.zeros(0, dtype='int8') for i in range(sectionNum)]
-      sizes = [0] * sectionNum
-      for i in range(sectionNum):
-        begin = int(i * fineness)
-        end = int((i + 1) * fineness)
-        if end > len(content): end = len(content)
-        sizes[i] = end - begin
-        buffer = serializeSectionJIT(content, begin, end)
-        channelSC[i] = buffer
-    else:
-      channelSC = [np.zeros(0, dtype='int8')]
-      sizes = [0]
-    serializedContent[channel] = channelSC
-    sizeSuggestion[channel] = sizes
-  return serializedContent, sizeSuggestion
+  # Schedule independent sections, even if most events are in one channel.
+  tasks = [(ch, start) for ch in range(len(contents))
+           for start in range(0, len(contents[ch]), fineness)]
+  sections = [np.empty(0, np.int8) for _ in tasks]
+  for i in numba.prange(len(tasks)):
+    ch, start = tasks[i]
+    data = contents[ch]
+    sections[i] = serializeSectionJIT(data, start, min(start + fineness, len(data)))
 
+  result = [[np.empty(0, np.int8)] for _ in contents]
+  sizes = [[0] for _ in contents]
+  offset = 0
+  for ch in range(len(contents)):
+    n = len(contents[ch])
+    count = (n + fineness - 1) // fineness
+    if count:
+      result[ch] = sections[offset:offset + count]
+      sizes[ch] = [min(fineness, n - j * fineness) for j in range(count)]
+      offset += count
+  return result, sizes
 
-# @numba.njit(parallel=True, cache=True)
-# def serializeJIT(data, fineness):
-#   sectionNum = int(np.ceil(len(data) / fineness))
-#   result = [np.zeros(0, dtype='int8') for i in range(sectionNum)]
-#   sizes = [0] * sectionNum
-#   for i in numba.prange(sectionNum):
-#     begin = int(i * fineness)
-#     end = int((i + 1) * fineness)
-#     if end > len(data): end = len(data)
-#     sizes[i] = end - begin
-#     buffer = serializeSectionJIT(data, begin, end)
-#     result[i] = buffer
-#   return result, sizes
 
 @numba.njit(cache=True)
 def serializeSectionJIT(data, begin, end):
@@ -55,10 +40,12 @@ def serializeSectionJIT(data, begin, end):
   pBuffer = 8
   i = begin
   while (i < end - 1):
-    delta = (data[i + 1] - data[i])
-    i += 1
-    if (delta > 1e16 or delta < -1e16):
+    a, b = data[i], data[i + 1]
+    distance = np.uint64(max(a, b)) - np.uint64(min(a, b))
+    if distance > np.uint64(10**16):
       return np.zeros(0, dtype='int8')
+    delta = b - a
+    i += 1
     value = delta
     length = 0
     valueBase = 0 if delta >= 0 else -1
@@ -86,19 +73,40 @@ def serializeSectionJIT(data, begin, end):
 
 @numba.njit(parallel=True, cache=True)
 def deserializeJIT(contents):
-  result = [np.zeros(0, dtype='<i8') for i in range(len(contents))]
-  for i in numba.prange(len(contents)):
-    datas = contents[i]
-    totalSize = sum([len(ch) for ch in datas])
-    buffer = np.zeros(int(totalSize/2), dtype='<i8')
-    pBuffer = 0
-    for data in datas:
-      pBuffer = deserializeSectionJIT(data, buffer, pBuffer)
-    result[i] = buffer[:pBuffer]
+  # Derive counts from the payload. Legacy V1 size hints may be missing.
+  tasks = [(ch, j) for ch in range(len(contents)) for j in range(len(contents[ch]))]
+  sections = [np.empty(0, np.int64) for _ in tasks]
+  for i in numba.prange(len(tasks)):
+    channel_id, section_id = tasks[i]
+    data = contents[channel_id][section_id]
+    # A V1 delta takes at least one byte, including its length nibble.
+    buf = np.empty(max(0, len(data) - 7), np.int64)
+    used = deserializeSectionJIT(data, buf, 0)
+    sections[i] = buf[:used] if used >= 0 else np.empty(0, np.int64)
+  for idx in range(len(tasks)):
+    c, part = tasks[idx]
+    if len(contents[c][part]) and not len(sections[idx]):
+      raise ValueError("Truncated V1 section")
+  result = [np.empty(0, np.int64) for _ in contents]
+  start = 0
+  for ch in range(len(contents)):
+    end = start + len(contents[ch])
+    size = sum([len(sections[j]) for j in range(start, end)])
+    channel = np.empty(size, np.int64)
+    pos = 0
+    for j in range(start, end):
+      count = len(sections[j])
+      channel[pos:pos+count] = sections[j]
+      pos += count
+    result[ch] = channel
+    start = end
   return result
+
 
 @numba.njit(cache=True)
 def deserializeSectionJIT(data, buffer, pBuffer):
+  if 0 < len(data) < 8:
+    return -1
   if len(data) > 0:
     offset = 0
     offset += data[0]
@@ -107,6 +115,7 @@ def deserializeSectionJIT(data, buffer, pBuffer):
       offset <<= 8
       offset += data[i + 1]
       if data[i + 1] < 0: offset += 256
+    if pBuffer >= len(buffer): return -1
     buffer[pBuffer] = offset
     pBuffer += 1
     previous = offset
@@ -130,6 +139,8 @@ def deserializeSectionJIT(data, buffer, pBuffer):
       length = getNext(pre) - 1
       pre = 1 - pre
       if length >= 0:
+        if length + 1 > 2 * (len(data) - positionC) - (1 - pre):
+          return -1
         value = (getNext(pre) & 0xf)
         pre = 1 - pre
         if (value & 0x8) == 0x8:
@@ -140,6 +151,20 @@ def deserializeSectionJIT(data, buffer, pBuffer):
           pre = 1 - pre
           length -= 1
         previous += value
+        if pBuffer >= len(buffer): return -1
         buffer[pBuffer] = previous
         pBuffer += 1
   return pBuffer
+
+
+@numba.njit(parallel=True, cache=True)
+def deserializeIntoJIT(sources, targets):
+  # All target slices are disjoint. Check counts before exposing any result.
+  used = np.empty(len(sources), np.int64)
+  for idx in numba.prange(len(sources)):
+    i = np.int64(idx)
+    used[i] = deserializeSectionJIT(sources[i], targets[i], 0)
+  for i in range(len(sources)):
+    if used[i] != len(targets[i]):
+      return False
+  return True

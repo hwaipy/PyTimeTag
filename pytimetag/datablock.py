@@ -7,7 +7,8 @@ import time
 from random import Random
 import msgpack
 import numpy as np
-from pytimetag.datablockserialJIT import serializeJIT, deserializeJIT
+from pytimetag.datablockserialJIT import serializeJIT, deserializeJIT, deserializeIntoJIT
+from pytimetag.datablockv2 import V2Serializer
 import numba
 # from multiprocessing.shared_memory import SharedMemory
 # from datetime import datetime
@@ -15,7 +16,11 @@ import numba
 class DataBlock:
   FINENESS = 100000
   PROTOCOL_V1 = "DataBlock_V1"
-  DEFAULT_PROTOCOL = PROTOCOL_V1
+  PROTOCOL_V2 = "DataBlock_V2"
+  CODEC_RICE = 'rice'
+  CODEC_ARITHMETIC = 'arithmetic'
+  DEFAULT_PROTOCOL = PROTOCOL_V2
+  DEFAULT_CODEC = CODEC_RICE
 
   @classmethod
   def create(cls, content, creationTime, dataTimeBegin, dataTimeEnd, resolution=1e-12):
@@ -67,9 +72,14 @@ class DataBlock:
     results = []
     for recovered in unpacker:
       protocol = recovered['Format']
-      if protocol != cls.PROTOCOL_V1:
-        raise RuntimeError("Data format not supported: {}".format(recovered("Format")))
+      if protocol not in (cls.PROTOCOL_V1, cls.PROTOCOL_V2):
+        raise ValueError("Unsupported DataBlock format: {}".format(protocol))
+      codec = recovered.get('Codec')
+      if protocol == cls.PROTOCOL_V2 and codec is None:
+        raise ValueError("Missing V2 Codec")
+      serializer = DataBlockSerializer.instance(protocol, codec)
       dataBlock = DataBlock(recovered['CreationTime'], recovered['DataTimeBegin'], recovered['DataTimeEnd'], recovered['Sizes'], recovered['Resolution'])
+      dataBlock.__serializer = serializer
       dataBlock.__binaryRef = recovered['Content']
       if recovered.__contains__('ContentSerializedSizeSugggestion'):
         dataBlock.__binaryRefSizes = recovered['ContentSerializedSizeSugggestion']
@@ -88,6 +98,7 @@ class DataBlock:
     self.content = None
     self.__binaryRef = None
     self.__binaryRefSizes = None
+    self.__serializer = None
 
   def release(self):
     self.content = None
@@ -96,14 +107,18 @@ class DataBlock:
   def isReleased(self):
     return self.content is None and self.__binaryRef is None
 
-  def serialize(self, protocol=DEFAULT_PROTOCOL):
+  def serialize(self, protocol=DEFAULT_PROTOCOL, *, codec=None):
+    """Encode as V2 Rice by default. Use codec='arithmetic' or protocol='v1'."""
+    serializer = DataBlockSerializer.instance(protocol, codec)
+    if self.__binaryRef is not None:
+      self.unpack()
     if self.content is None:
       serializedContent = None
       sizeSuggestion = None
     else:
-      serializedContent, sizeSuggestion = DataBlockSerializer.instance(protocol).serialize(self.content)
+      serializedContent, sizeSuggestion = serializer.serialize(self.content)
     result = {
-        'Format': DataBlock.PROTOCOL_V1,
+        'Format': serializer.protocol,
         'CreationTime': self.creationTime,
         'Resolution': self.resolution,
         'DataTimeBegin': self.dataTimeBegin,
@@ -112,6 +127,8 @@ class DataBlock:
         'Content': serializedContent,
         'ContentSerializedSizeSugggestion': sizeSuggestion,
     }
+    if serializer.protocol == self.PROTOCOL_V2:
+      result['Codec'] = serializer.codec
     return msgpack.packb(result, use_bin_type=True)
 
   def convertResolution(self, resolution):
@@ -145,14 +162,8 @@ class DataBlock:
   #   return sDB
 
   def unpack(self):
-    if self.__binaryRef:
-      # chDatas = self.__binaryRef
-      # content = []
-      # sizes = self.__binaryRefSizes
-      # for chData in chDatas:
-      #   recoveredChannel = DataBlockSerializer.instance(DataBlock.PROTOCOL_V1).deserialize(chData)
-      #   content.append(recoveredChannel)
-      self.content = DataBlockSerializer.instance(DataBlock.PROTOCOL_V1).deserialize(self.__binaryRef)
+    if self.__binaryRef is not None:
+      self.content = self.__serializer.deserialize(self.__binaryRef, self.sizes, self.__binaryRefSizes)
       self.__binaryRef = None
 
 # class DataBlockSharedMemory(DataBlock):
@@ -182,20 +193,58 @@ class DataBlockSerializer:
       raise RuntimeError('Not Implemented')
 
   class PV1DBS_JIT(DataBlockSerializerImp):
+    protocol = DataBlock.PROTOCOL_V1
+
     def __init__(self):
       self.MAX_VALUE = 1e16
 
     def serialize(self, contents):
+      if not len(contents):
+        return [], []
       serializedContentOriginal, sizeSuggestionOriginal = serializeJIT(numba.typed.List(contents), DataBlock.FINENESS)
       serializedContent = []
       sizeSuggestion = []
-      for ch in serializedContentOriginal:
+      for ch, counts in zip(serializedContentOriginal, sizeSuggestionOriginal):
+        if any(count and not len(section) for count, section in zip(counts, ch)):
+          raise ValueError("Time difference exceeds V1 limits")
         if len(ch[0]) == 0: serializedContent.append([])
         else: serializedContent.append([bytes(d) for d in ch])
       for ch in sizeSuggestionOriginal: sizeSuggestion.append([] if ch == [0] else ch)
       return serializedContent, sizeSuggestion
 
-    def deserialize(self, datas):
+    @staticmethod
+    def _withSectionSizes(datas, sizes, hints):
+      # Older writers may omit or misreport hints. Fall back to counting tokens.
+      if not isinstance(hints, list) or len(hints) != len(datas) or len(sizes) != len(datas):
+        return None
+      for row, counts, total in zip(datas, hints, sizes):
+        if not isinstance(counts, list) or len(counts) != len(row):
+          return None
+        if any(type(n) is not int or not 1 <= n <= len(b) - 7 for n, b in zip(counts, row)):
+          return None
+        if sum(counts) != total:
+          return None
+      channels = [np.empty(n, np.int64) for n in sizes]
+      sources, targets = [], []
+      for row, counts, channel in zip(datas, hints, channels):
+        pos = 0
+        for section, count in zip(row, counts):
+          sources.append(np.frombuffer(section, np.int8))
+          targets.append(channel[pos:pos+count])
+          pos += count
+      if not sources or deserializeIntoJIT(numba.typed.List(sources), numba.typed.List(targets)):
+        return channels
+      return None
+
+    def deserialize(self, datas, sizes=None, hints=None):
+      if sizes is not None and hints is not None:
+        result = self._withSectionSizes(datas, sizes, hints)
+        if result is not None:
+          return result
+      if not datas:
+        if sizes:
+          raise ValueError("V1 channel count mismatch")
+        return []
       reorgnizedList = []
       for data in datas:
         if len(data) == 0:
@@ -203,6 +252,8 @@ class DataBlockSerializer:
         else:
           reorgnizedList.append(numba.typed.List([np.ndarray(shape=(len(d),), dtype='int8', buffer=d) for d in data]))
       content = deserializeJIT(numba.typed.List(reorgnizedList))
+      if sizes is not None and [len(ch) for ch in content] != list(sizes):
+        raise ValueError("V1 event count mismatch")
       return content
 
   # class PV1DBS_Native(DataBlockSerializerImp):
@@ -220,10 +271,21 @@ class DataBlockSerializer:
   #     return deserializeNative(data)
 
   DBS = {DataBlock.PROTOCOL_V1: PV1DBS_JIT()}
+  V2 = {codec: V2Serializer(codec) for codec in (DataBlock.CODEC_RICE, DataBlock.CODEC_ARITHMETIC)}
 
   @classmethod
-  def instance(cls, name):
-    return cls.DBS[name]
+  def instance(cls, name, codec=None):
+    if name in ('v1', DataBlock.PROTOCOL_V1):
+      if codec is not None:
+        raise ValueError("V1 uses its own fixed encoding")
+      return cls.DBS[DataBlock.PROTOCOL_V1]
+    if name in ('v2', DataBlock.PROTOCOL_V2):
+      if codec is None:
+        codec = DataBlock.DEFAULT_CODEC
+      if not isinstance(codec, str) or codec not in cls.V2:
+        raise ValueError("Unsupported V2 codec: {}".format(codec))
+      return cls.V2[codec]
+    raise ValueError("Unsupported protocol: {}".format(name))
 
 def serialize(data):
   if len(data) == 0:

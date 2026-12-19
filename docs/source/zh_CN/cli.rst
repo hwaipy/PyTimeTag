@@ -39,6 +39,10 @@ DataBlock 文件与目录
      - 说明
    * - ``--save``
      - 将每个 DataBlock 序列化写入磁盘。
+   * - ``--protocol``
+     - 文件协议，可选 ``v1`` 和 ``v2``，默认 ``v2``。供旧版读取时选择 ``v1``。
+   * - ``--codec``
+     - 仅适用于 V2。默认 ``rice``，可选 ``arithmetic``。
    * - ``--output-dir`` / ``--datablock-dir``
      - 保存根目录，默认 ``./store_test``。实际路径为 ``根目录/YYYY-MM-DD/HH/时间戳.datablock``。
    * - ``--split-s``
